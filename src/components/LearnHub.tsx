@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { BASIC_RULES, TACTICS_CHAPTERS } from '../data/learnContent';
 import { CHESS_TRAPS } from '../data/trapsData';
+import { navManager } from '../navigation/navigationManager';
 import { ChessTrap } from '../types/chess';
 import { chessAudio } from '../utils/audio';
 import { AvatarSVG } from './AvatarSVG';
@@ -72,7 +73,13 @@ export const LearnHub: React.FC<LearnHubProps> = ({
   showCoordinates,
   onBackHome,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'basics' | 'chapters' | 'traps'>('chapters');
+  const [navState, setNavState] = useState(() => navManager.getState());
+
+  useEffect(() => {
+    return navManager.subscribe((st) => {
+      setNavState(st);
+    });
+  }, []);
 
   // =========================================================
   // SUB-TAB 1: BASICS (Rules Made Super Easy)
@@ -204,15 +211,23 @@ export const LearnHub: React.FC<LearnHubProps> = ({
     return { cIdx: 0, pIdx: 0 };
   };
 
-  const [openChapterIdx, setOpenChapterIdx] = useState<number | null>(() =>
-    mode === 'puzzles' ? findFirstUnsolvedLocation().cIdx : null
-  );
-  const [selectedPuzzleIdx, setSelectedPuzzleIdx] = useState<number>(() =>
-    mode === 'puzzles' ? findFirstUnsolvedLocation().pIdx : 0
-  );
+  const activeSubTab: 'basics' | 'chapters' | 'traps' =
+    navState.learnSubTab || 'chapters';
+  const openChapterIdx: number | null =
+    navState.openChapterIdx !== undefined
+      ? navState.openChapterIdx
+      : mode === 'puzzles'
+      ? findFirstUnsolvedLocation().cIdx
+      : null;
+  const selectedPuzzleIdx: number =
+    navState.selectedPuzzleIdx !== undefined
+      ? navState.selectedPuzzleIdx
+      : mode === 'puzzles'
+      ? findFirstUnsolvedLocation().pIdx
+      : 0;
 
   const activeChapter = openChapterIdx !== null ? TACTICS_CHAPTERS[openChapterIdx] : null;
-  const activePuzzle = activeChapter ? activeChapter.puzzles[selectedPuzzleIdx] : null;
+  const activePuzzle = activeChapter ? (activeChapter.puzzles[selectedPuzzleIdx] || activeChapter.puzzles[0]) : null;
 
   const [puzzleFen, setPuzzleFen] = useState(() => (activePuzzle ? activePuzzle.fen : ''));
   const [stepIdx, setStepIdx] = useState(0);
@@ -235,8 +250,8 @@ export const LearnHub: React.FC<LearnHubProps> = ({
   // SUB-TAB 3: TRAPS VAULT (12 Traps + Walkthrough & Practice)
   // =========================================================
   const [trapFilter, setTrapFilter] = useState<'all' | 'w' | 'b'>('all');
-  const [openTrapId, setOpenTrapId] = useState<string | null>(null);
-  const [trapSimMode, setTrapSimMode] = useState<'walkthrough' | 'practice'>('walkthrough');
+  const openTrapId: string | null = navState.openTrapId ?? null;
+  const trapSimMode: 'walkthrough' | 'practice' = navState.trapSimMode || 'walkthrough';
   const [walkStep, setWalkStep] = useState<number>(0); // 0 = initial board, N = after N moves
   const [practiceStepIdx, setPracticeStepIdx] = useState<number>(0);
   const [practiceFen, setPracticeFen] = useState<string>(() => new Chess().fen());
@@ -271,7 +286,6 @@ export const LearnHub: React.FC<LearnHubProps> = ({
 
   const startTrapPractice = (trap: ChessTrap) => {
     clearPracticeTimer();
-    setTrapSimMode('practice');
     setPracticeHint(false);
     const c = new Chess();
 
@@ -302,14 +316,13 @@ export const LearnHub: React.FC<LearnHubProps> = ({
 
   const openTrapSimulator = (trap: ChessTrap, initialMode: 'walkthrough' | 'practice' = 'walkthrough') => {
     clearPracticeTimer();
-    setOpenTrapId(trap.id);
-    setWalkStep(0);
-    if (initialMode === 'practice') {
-      startTrapPractice(trap);
-    } else {
-      setTrapSimMode('walkthrough');
-    }
-    scrollToTopNow();
+    navManager.pushState({
+      section: mode === 'puzzles' ? 'puzzles' : 'learn',
+      learnSubTab: 'traps',
+      openTrapId: trap.id,
+      trapSimMode: initialMode,
+      openChapterIdx: null,
+    });
   };
 
   // Compute exact board state for Walkthrough step
@@ -473,54 +486,53 @@ export const LearnHub: React.FC<LearnHubProps> = ({
     return true;
   };
 
-  // Sync mode changes cleanly (Puzzles vs Learn)
+  // Sync puzzle state when chapter or puzzle changes
   useEffect(() => {
-    scrollToTopNow();
-    clearPracticeTimer();
-    if (mode === 'puzzles') {
-      const loc = findFirstUnsolvedLocation();
-      const puz = TACTICS_CHAPTERS[loc.cIdx].puzzles[loc.pIdx];
-      setActiveSubTab('chapters');
-      setOpenTrapId(null);
-      setOpenChapterIdx(loc.cIdx);
-      setSelectedPuzzleIdx(loc.pIdx);
+    if (openChapterIdx !== null && activeChapter) {
+      const puz = activeChapter.puzzles[selectedPuzzleIdx] || activeChapter.puzzles[0];
       setPuzzleFen(puz.fen);
       setStepIdx(0);
       setLastMove(null);
       setShowHint(false);
-      setShowLessonNotes(false);
+      setShowLessonNotes(mode === 'learn');
       setFeedback({
         type: 'neutral',
-        text: `Your turn (${puz.playerColor === 'w' ? 'White' : 'Black'}): Sharpen Your Vision — find the winning move!`,
+        text: `Your turn (${puz.playerColor === 'w' ? 'White' : 'Black'}): Look calmly at the board and play the winning move!`,
       });
-    } else {
-      setOpenChapterIdx(null);
-      setOpenTrapId(null);
-      setShowLessonNotes(true);
+      scrollToTopNow();
     }
-  }, [mode]);
+  }, [openChapterIdx, selectedPuzzleIdx, mode]);
+
+  // Sync trap practice and walkthrough state
+  useEffect(() => {
+    clearPracticeTimer();
+    if (openTrapId && activeTrap) {
+      setWalkStep(0);
+      if (trapSimMode === 'practice') {
+        startTrapPractice(activeTrap);
+      }
+      scrollToTopNow();
+    }
+  }, [openTrapId, trapSimMode, activeTrap]);
 
   const openChapter = (chapIdx: number, puzIdx = 0) => {
-    const puz = TACTICS_CHAPTERS[chapIdx].puzzles[puzIdx];
-    setOpenTrapId(null);
-    setActiveSubTab('chapters');
-    setOpenChapterIdx(chapIdx);
-    setSelectedPuzzleIdx(puzIdx);
-    setPuzzleFen(puz.fen);
-    setStepIdx(0);
-    setLastMove(null);
-    setShowHint(false);
-    setShowLessonNotes(mode === 'learn');
-    setFeedback({
-      type: 'neutral',
-      text: `Your turn (${puz.playerColor === 'w' ? 'White' : 'Black'}): Look calmly at the board and play the winning move!`,
+    navManager.pushState({
+      section: mode === 'puzzles' ? 'puzzles' : 'learn',
+      learnSubTab: 'chapters',
+      openChapterIdx: chapIdx,
+      selectedPuzzleIdx: puzIdx,
+      openTrapId: null,
     });
-    scrollToTopNow();
   };
 
   const loadPuzzleInChapter = (puzIdx: number) => {
     if (openChapterIdx === null) return;
-    openChapter(openChapterIdx, puzIdx);
+    navManager.replaceState({
+      section: mode === 'puzzles' ? 'puzzles' : 'learn',
+      learnSubTab: 'chapters',
+      openChapterIdx,
+      selectedPuzzleIdx: puzIdx,
+    });
   };
 
   const handlePuzzleMove = (from: string, to: string, promo?: PieceSymbol): boolean => {
@@ -631,7 +643,11 @@ export const LearnHub: React.FC<LearnHubProps> = ({
     } else if (openChapterIdx + 1 < TACTICS_CHAPTERS.length) {
       openChapter(openChapterIdx + 1, 0);
     } else {
-      setOpenChapterIdx(null);
+      navManager.pushState({
+        section: mode === 'puzzles' ? 'puzzles' : 'learn',
+        learnSubTab: 'chapters',
+        openChapterIdx: null,
+      });
       scrollToTopNow();
     }
   };
@@ -681,7 +697,11 @@ export const LearnHub: React.FC<LearnHubProps> = ({
               type="button"
               onClick={() => {
                 clearPracticeTimer();
-                setOpenTrapId(null);
+                navManager.pushState({
+                  section: mode === 'puzzles' ? 'puzzles' : 'learn',
+                  learnSubTab: 'traps',
+                  openTrapId: null,
+                });
                 scrollToTopNow();
               }}
               className="px-3 py-2 rounded-lg bg-[#302E2B] hover:bg-[#3A3733] text-xs font-bold text-white flex items-center gap-1.5 transition-colors shrink-0"
@@ -718,7 +738,12 @@ export const LearnHub: React.FC<LearnHubProps> = ({
               type="button"
               onClick={() => {
                 clearPracticeTimer();
-                setTrapSimMode('walkthrough');
+                navManager.pushState({
+                  section: mode === 'puzzles' ? 'puzzles' : 'learn',
+                  learnSubTab: 'traps',
+                  openTrapId: activeTrap.id,
+                  trapSimMode: 'walkthrough',
+                });
                 scrollToTopNow();
               }}
               className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
@@ -1027,7 +1052,11 @@ export const LearnHub: React.FC<LearnHubProps> = ({
           <button
             type="button"
             onClick={() => {
-              setOpenChapterIdx(null);
+              navManager.pushState({
+                section: mode === 'puzzles' ? 'puzzles' : 'learn',
+                learnSubTab: 'chapters',
+                openChapterIdx: null,
+              });
               scrollToTopNow();
             }}
             className="px-3 py-2 rounded-lg bg-[#302E2B] hover:bg-[#3A3733] text-xs font-bold text-white flex items-center gap-1.5 transition-colors shrink-0"
@@ -1288,9 +1317,12 @@ export const LearnHub: React.FC<LearnHubProps> = ({
           <button
             type="button"
             onClick={() => {
-              setActiveSubTab('basics');
-              setOpenChapterIdx(null);
-              setOpenTrapId(null);
+              navManager.pushState({
+                section: mode === 'puzzles' ? 'puzzles' : 'learn',
+                learnSubTab: 'basics',
+                openChapterIdx: null,
+                openTrapId: null,
+              });
               scrollToTopNow();
             }}
             className={`py-2.5 px-2 sm:px-3 rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${
@@ -1306,8 +1338,12 @@ export const LearnHub: React.FC<LearnHubProps> = ({
           <button
             type="button"
             onClick={() => {
-              setActiveSubTab('chapters');
-              setOpenTrapId(null);
+              navManager.pushState({
+                section: mode === 'puzzles' ? 'puzzles' : 'learn',
+                learnSubTab: 'chapters',
+                openChapterIdx: null,
+                openTrapId: null,
+              });
               scrollToTopNow();
             }}
             className={`py-2.5 px-2 sm:px-3 rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${
@@ -1323,8 +1359,12 @@ export const LearnHub: React.FC<LearnHubProps> = ({
           <button
             type="button"
             onClick={() => {
-              setActiveSubTab('traps');
-              setOpenChapterIdx(null);
+              navManager.pushState({
+                section: mode === 'puzzles' ? 'puzzles' : 'learn',
+                learnSubTab: 'traps',
+                openChapterIdx: null,
+                openTrapId: null,
+              });
               scrollToTopNow();
             }}
             className={`py-2.5 px-2 sm:px-3 rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${

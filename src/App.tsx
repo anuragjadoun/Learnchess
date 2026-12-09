@@ -37,6 +37,7 @@ import { SplashIntro } from './components/SplashIntro';
 import { StatsAndAnalysis } from './components/StatsAndAnalysis';
 import { BOTS } from './engine/chessAI';
 import { TACTICS_CHAPTERS } from './data/learnContent';
+import { navManager, AppNavState } from './navigation/navigationManager';
 import { generateRoomCode, LobbyState, P2PSession, WireMessage } from './network/p2pManager';
 import {
   BotProfile,
@@ -88,9 +89,7 @@ export default function App() {
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [isFirstLaunch, setIsFirstLaunch] = useState(false);
 
-  const [section, setSection] = useState<ActiveSection>('home');
   const [matches, setMatches] = useState<MatchRecord[]>(() => loadMatchHistory());
-  const [selectedAnalysisMatchId, setSelectedAnalysisMatchId] = useState<string | null>(null);
   const [completedPuzzles, setCompletedPuzzles] = useState<string[]>(() => loadCompletedPuzzles());
 
   // New Game Setup State
@@ -132,21 +131,43 @@ export default function App() {
     []
   );
 
-  // Always reset scroll position to top on every view/tab/match change
+  const [navState, setNavState] = useState<AppNavState>(() => {
+    const initial: AppNavState = { section: 'home' };
+    navManager.init(initial, {
+      onShowExitToast: () => {
+        // Show exit toast banner
+        setExitToastVisible(true);
+        window.setTimeout(() => setExitToastVisible(false), 2000);
+      },
+      isMatchOngoing: () => Boolean(activeMatch && !matchEndedRef.current),
+      onInterceptMatchExit: () => setShowLeaveMatchConfirm(true),
+    });
+    return navManager.getState();
+  });
+
+  const [exitToastVisible, setExitToastVisible] = useState(false);
+  const [showLeaveMatchConfirm, setShowLeaveMatchConfirm] = useState(false);
+  const matchEndedRef = useRef(false);
+
   useEffect(() => {
-    scrollToTopNow();
-    if (mainRef.current) {
-      mainRef.current.scrollTop = 0;
-    }
-  }, [section, activeMatch, showBotRoster, mpMode]);
+    return navManager.subscribe((st) => {
+      setNavState(st);
+      if (st.inMatch === false) {
+        setActiveMatch(null);
+      }
+    });
+  }, []);
+
+  const section = navState.section;
+  const selectedAnalysisMatchId = navState.selectedAnalysisMatchId ?? null;
 
   const navigateTo = (nextSection: ActiveSection) => {
-    setActiveMatch(null);
-    if (nextSection !== 'stats') {
-      setSelectedAnalysisMatchId(null);
-    }
-    setSection(nextSection);
-    scrollToTopNow();
+    navManager.pushState({
+      section: nextSection,
+      selectedAnalysisMatchId: nextSection === 'stats' ? selectedAnalysisMatchId : null,
+      openChapterIdx: null,
+      openTrapId: null,
+    });
   };
 
   // Prompt first-launch profile setup gently after splash finishes (if not joining a room link)
@@ -200,6 +221,7 @@ export default function App() {
         finalLobby.whitePartner?.peerId === myPeerId;
       const myColor: PieceColor = amWhite ? 'w' : 'b';
 
+      matchEndedRef.current = false;
       setActiveMatch({
         mode: finalLobby.mode,
         timeControl: finalLobby.timeControl,
@@ -211,6 +233,7 @@ export default function App() {
         blackAvatarId: finalLobby.blackPrimary?.avatarId || finalLobby.blackPartner?.avatarId || 'av-02',
         blackPartnerName: finalLobby.blackPartner?.name,
       });
+      navManager.pushState({ section: 'multiplayer', inMatch: true });
     },
     []
   );
@@ -348,7 +371,7 @@ export default function App() {
     const roomParam = params.get('room');
     const teamParam = params.get('team');
     if (roomParam) {
-      setSection('multiplayer');
+      navManager.pushState({ section: 'multiplayer' });
       const teamColor = teamParam === 'w' || teamParam === 'b' ? teamParam : undefined;
       handleJoinRoom(roomParam, teamColor, Boolean(teamColor)).catch(() => {
         // user can retry inside Multiplayer panel
@@ -475,8 +498,9 @@ export default function App() {
     const chosenColor: PieceColor =
       botSideChoice === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : botSideChoice;
 
-    setActiveMatch({
-      mode: 'bot',
+    matchEndedRef.current = false;
+    const matchInfo = {
+      mode: 'bot' as GameMode,
       timeControl,
       bot,
       playerColor: chosenColor,
@@ -484,19 +508,24 @@ export default function App() {
       whiteAvatarId: chosenColor === 'w' ? profile.avatarId : bot.avatarId,
       blackName: chosenColor === 'b' ? profile.displayName : `${bot.name} (${bot.elo})`,
       blackAvatarId: chosenColor === 'b' ? profile.avatarId : bot.avatarId,
-    });
+    };
+    setActiveMatch(matchInfo);
+    navManager.pushState({ section: 'home', inMatch: true });
   };
 
   const handleStartPassAndPlay = () => {
-    setActiveMatch({
-      mode: 'local',
+    matchEndedRef.current = false;
+    const matchInfo = {
+      mode: 'local' as GameMode,
       timeControl,
-      playerColor: 'w',
+      playerColor: 'w' as PieceColor,
       whiteName: `${profile.displayName} (White)`,
       whiteAvatarId: profile.avatarId,
       blackName: 'Player 2 (Black)',
       blackAvatarId: 'av-03',
-    });
+    };
+    setActiveMatch(matchInfo);
+    navManager.pushState({ section: 'home', inMatch: true });
   };
 
   const handleStartGameAction = () => {
@@ -508,7 +537,7 @@ export default function App() {
       const targetMode: GameMode =
         newGameMode === 'lan' ? 'lan' : newGameMode === 'hotspot' ? 'hotspot' : 'online';
       setMpMode(targetMode);
-      setSection('multiplayer');
+      navManager.pushState({ section: 'multiplayer' });
     }
   };
 
@@ -528,7 +557,7 @@ export default function App() {
       handleStartPassAndPlay();
     } else {
       setMpMode(last.mode);
-      setSection('multiplayer');
+      navManager.pushState({ section: 'multiplayer' });
     }
   };
 
@@ -553,7 +582,7 @@ export default function App() {
     setNewGameMode(opt);
     setShowBotRoster(false);
     setMpMode(mode);
-    setSection('multiplayer');
+    navManager.pushState({ section: 'multiplayer' });
   };
 
   const bottomTabs: { id: ActiveSection; label: string; icon: React.ReactNode }[] = [
@@ -590,8 +619,8 @@ export default function App() {
           onMatchComplete={handleMatchComplete}
           onOpenAnalysis={(matchId) => {
             setActiveMatch(null);
-            setSelectedAnalysisMatchId(matchId);
-            setSection('stats');
+            matchEndedRef.current = true;
+            navManager.pushState({ section: 'stats', selectedAnalysisMatchId: matchId, inMatch: false });
           }}
           onExitMatch={() => {
             setActiveMatch(null);
@@ -841,8 +870,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        setSelectedAnalysisMatchId(lastMatch.id);
-                        navigateTo('stats');
+                        navManager.pushState({ section: 'stats', selectedAnalysisMatchId: lastMatch.id });
                       }}
                       className="px-3.5 py-2.5 rounded-xl bg-[#302E2B] hover:bg-[#3A3733] text-xs font-bold text-white transition-colors"
                     >
@@ -1028,7 +1056,7 @@ export default function App() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => setSection('multiplayer')}
+                        onClick={() => navManager.pushState({ section: 'multiplayer' })}
                         className="text-xs font-bold text-sky-300 hover:underline"
                       >
                         Open Team Lobby →
@@ -1358,7 +1386,7 @@ export default function App() {
           <StatsAndAnalysis
             matches={matches}
             selectedMatchId={selectedAnalysisMatchId}
-            onSelectMatch={setSelectedAnalysisMatchId}
+            onSelectMatch={(mId) => navManager.pushState({ section: 'stats', selectedAnalysisMatchId: mId })}
             onUpdateMatchAnalysis={handleUpdateAnalysis}
             onClearHistory={() => {
               clearMatchHistory();
@@ -1435,6 +1463,44 @@ export default function App() {
       )}
 
       <OfflineIndicator />
+
+      {exitToastVisible && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 bg-[#262421] border border-white/20 px-4 py-2 rounded-xl text-xs font-bold text-white shadow-xl animate-fade-in">
+          Press Back again to exit
+        </div>
+      )}
+
+      {showLeaveMatchConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-xs bg-[#262421] border border-white/15 rounded-xl p-5 space-y-4 text-center">
+            <h3 className="text-base font-bold text-white">Leave current game?</h3>
+            <p className="text-xs text-[#BAB6B0]">
+              Your match is still in progress. Leaving now will forfeit or abort the game.
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowLeaveMatchConfirm(false)}
+                className="py-2.5 rounded-xl bg-[#302E2B] hover:bg-[#3A3733] text-xs font-bold text-white transition-colors"
+              >
+                Keep Playing
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowLeaveMatchConfirm(false);
+                  matchEndedRef.current = true;
+                  setActiveMatch(null);
+                  navManager.confirmExitMatch();
+                }}
+                className="py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-xs font-bold text-white transition-colors"
+              >
+                Exit Match
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showProfileModal && (
         <ProfileModal
