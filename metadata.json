@@ -1,0 +1,6 @@
+{
+  "name": "WoodBoard Chess",
+  "description": "64 Squares. Pure Strategy. Play chess against AI personalities, challenge friends online, on Wi-Fi or Hotspot, sharpen your vision with tactics puzzles, and review every move.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
